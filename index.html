@@ -274,9 +274,20 @@
     </div>
     <form id="form" autocomplete="off">
       <input type="hidden" id="fKey">
+      <div class="field" id="fPlatformWrap">
+        <label>所属平台</label>
+        <input id="fPlatform" type="text" list="platformList" placeholder="选一个，或自己输入，如：硅基流动" maxlength="24">
+        <datalist id="platformList">
+          <option value="硅基流动"></option><option value="百度千帆"></option><option value="阿里云百炼"></option>
+          <option value="火山方舟"></option><option value="超算互联网"></option><option value="WorkBuddy"></option>
+          <option value="华为云码道"></option><option value="MiniMax"></option><option value="Qoder"></option>
+          <option value="TRAE"></option><option value="其他"></option>
+        </datalist>
+        <div class="hint">同一个平台的多个额度会合并成一个分组，点开才看明细</div>
+      </div>
       <div class="field" id="fLabelWrap">
         <label>名称</label>
-        <input id="fLabel" type="text" placeholder="如：硅基流动 双十二赠金" maxlength="40">
+        <input id="fLabel" type="text" placeholder="如：双十二赠金" maxlength="40">
         <div class="err" id="errLabel">请填写名称</div>
       </div>
       <div class="row2">
@@ -497,11 +508,20 @@
     var grid = $("#grid");
     grid.innerHTML = "";
 
-    // 按 provider 分组（手动项归到「手动录入」）
+    // 按平台分组：
+    //   · API 项 → 用 provider id（同一平台多个接口合成一组）
+    //   · 手动项 → 用平台名（每个平台各自一组，而不是全塞进「手动录入」）
     var groups = {};
     list.forEach(function(a){
-      var gid = a.provider || "manual";
-      if(!groups[gid]) groups[gid] = { id:gid, name:a.providerName || "手动录入", items:[] };
+      var gid, gname;
+      if(a.source === "manual"){
+        gname = a.providerName || "其他";
+        gid = "m:" + gname;
+      }else{
+        gid = a.provider || "manual";
+        gname = a.providerName || "手动录入";
+      }
+      if(!groups[gid]) groups[gid] = { id:gid, name:gname, items:[] };
       groups[gid].items.push(a);
     });
 
@@ -1270,6 +1290,7 @@
   function openModal(asset){
     $("#fKey").value = asset ? asset.key : "";
     $("#modalTitle").textContent = asset ? "编辑手动项" : "手动添加";
+    $("#fPlatform").value = asset ? (asset.providerName || "其他") : "";
     $("#fLabel").value = asset ? asset.label : "";
     $("#fValue").value = asset && asset.value != null ? asset.value : "";
     $("#fUnit").value = asset ? (asset.unit || "元") : "元";
@@ -1297,8 +1318,9 @@
     if(!key) key = "manual:" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
     var at = new Date().toISOString();
     var prev = state.assets[key] || null;
+    var plat = ($("#fPlatform").value || "").trim() || "其他";
     state.assets[key] = {
-      key: key, provider:"manual", providerName:"手动录入", label: label,
+      key: key, provider:"manual", providerName:plat, label: label,
       source:"manual", value: value, unit: $("#fUnit").value.trim() || "元", primary:false,
       status:"ok", error:null, lastOkAt: at, lastAttemptAt: at,
       expireAt: new Date(expire + "T23:59:59").toISOString(),
@@ -1366,6 +1388,7 @@
     var preset = PLATFORM_PRESETS[name];
     if(!preset) return;
     $("#fLabel").value = preset.label;
+    $("#fPlatform").value = name;
     $("#fUnit").value = preset.unit;
     $("#fLabelWrap").classList.remove("invalid");
     $("#errLabel").classList.remove("show");
