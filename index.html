@@ -370,6 +370,7 @@
       out.abnormal = true;
       if(a.status === "auth"){ out.tone="bad"; out.badgeText="Key 无效"; return out; }
       if(a.status === "deprecated"){ out.tone="warn"; out.badgeText="接口已停用"; return out; }
+      if(a.status === "no_endpoint"){ out.tone="warn"; out.badgeText="无可用接口"; return out; }
       if(a.status === "rate_limited"){ out.tone="warn"; out.badgeText="限频，稍后再试"; return out; }
       if(a.status === "network"){ out.tone="bad"; out.badgeText="连不上"; return out; }
       out.tone="warn"; out.badgeText="抓取失败"; return out;
@@ -461,6 +462,7 @@
         '<div class="meta"><span>' + esc(when) + '</span><span>尝试 ' + fmtTime(a.lastAttemptAt) + '</span></div>';
       if(a.abnormal && a.error) html += '<div class="errbox">' + esc(a.badgeText) + "：" + esc(a.error) + '</div>';
       if(a.status === "deprecated") html += '<div class="tipbox">去控制台看余额后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
+      if(a.status === "no_endpoint") html += '<div class="tipbox">这个账号没有开放余额查询接口。去 open.bigmodel.cn → 资源包管理 看到余量后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
       // 手动项：到期 = 额度作废；接口项（如智谱套餐窗口）：那是重置时间，不是作废
       if(a.expireAt){
         var isReset = a.source !== "manual";
@@ -599,6 +601,35 @@
     return items;
   }
 
+  // 资源包余量：余额接口有时会带回 packageInfo[]，里面有 remainingPoints / originPoints
+  function zhipuItemsFromPackages(data){
+    var pkgs = data && (data.packageInfo || (data.balanceInfo && data.balanceInfo.packageInfo));
+    if(!Array.isArray(pkgs)) return [];
+    var out = [];
+    pkgs.forEach(function(p, i){
+      if(!p) return;
+      var left = p.remainingPoints !== undefined ? Number(p.remainingPoints) : null;
+      if(left === null || !isFinite(left)) return;
+      var name = String(p.packageName || ("资源包 " + (i + 1)));
+      var end = p.endTime || p.expireTime;
+      var exp = null;
+      if(end){
+        var d = new Date(typeof end === "number" ? end : String(end).replace(" ", "T"));
+        if(!isNaN(d.getTime())) exp = d.toISOString();
+      }
+      out.push({
+        key: "zhipu:pkg:" + (p.packageId || i),
+        label: name,
+        value: left,
+        unit: "点",
+        primary: false,
+        expireAt: exp,
+        note: p.originPoints !== undefined ? ("总量 " + fmtNum(Number(p.originPoints))) : ""
+      });
+    });
+    return out;
+  }
+
   // 套餐用量：返回 [{windowKey, label, usedPercent, resetAt}]
   function zhipuWindowsFromLimits(data){
     var limits = data && data.data && data.data.limits;
@@ -633,63 +664,76 @@
   async function fetchZhipu(apiKey){
     var token = await signZhipuKey(apiKey);
     var items = [];
-    var firstErr = null;
+    var firstErr = null;      // 真正的错误（鉴权失败等）
+    var softMiss = [];        // 接口不存在（404）→ 不算错误，只记一笔
 
-    // 通道 1：现金余额
+    // 通道 1：现金余额 / 资源包（旧版资源接口，不是所有账号都有）
+    // 有的账号根本没有这个路由，后端返回 Spring 的 404，此时静默跳过
     try{
       var res = await timeoutFetch("https://open.bigmodel.cn/api/paas/v4/users/me/balance", {
         method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" }
       });
       var text = await res.text();
-      if(!res.ok){
+      if(res.status === 404){
+        softMiss.push("余额接口");
+      }else if(!res.ok){
         var e1 = new Error("智谱 HTTP " + res.status + "：" + text.slice(0,120));
         e1.code = classify(res.status); throw e1;
+      }else{
+        var data;
+        try{ data = JSON.parse(text); }catch(_){ var e2 = new Error("返回的不是合法 JSON"); e2.code="parse"; throw e2; }
+        if(data && data.error){
+          var e4 = new Error("智谱返回错误：" + (data.error.message || JSON.stringify(data.error)).slice(0,100));
+          e4.code = /401|令牌|验证/.test(String(data.error.code) + data.error.message) ? "auth" : "http";
+          throw e4;
+        }
+        var balItems = zhipuItemsFromBalance(data);
+        if(balItems) items = items.concat(balItems);
+        // 资源包余量（如果接口带回来）
+        items = items.concat(zhipuItemsFromPackages(data));
       }
-      var data;
-      try{ data = JSON.parse(text); }catch(_){ var e2 = new Error("返回的不是合法 JSON"); e2.code="parse"; throw e2; }
-      if(data && data.error){
-        var e4 = new Error("智谱返回错误：" + (data.error.message || JSON.stringify(data.error)).slice(0,100));
-        e4.code = /401|令牌|验证/.test(String(data.error.code) + data.error.message) ? "auth" : "http";
-        throw e4;
-      }
-      var balItems = zhipuItemsFromBalance(data);
-      if(!balItems){ var e3 = new Error("返回缺少余额字段"); e3.code="parse"; throw e3; }
-      items = items.concat(balItems);
     }catch(err){
       firstErr = err;
     }
 
-    // 通道 2：套餐用量（限时额度）。失败不影响余额展示
+    // 通道 2：套餐用量（限时额度 / 资源包余量）。这是主通道
     try{
       var res2 = await timeoutFetch("https://open.bigmodel.cn/api/monitor/usage/quota/limit", {
         method:"GET", headers:{ Authorization: token, Accept:"application/json" }
       });
       var text2 = await res2.text();
-      if(res2.ok){
+      if(res2.status === 404){
+        softMiss.push("用量接口");
+      }else if(res2.ok){
         var d2 = null;
         try{ d2 = JSON.parse(text2); }catch(_){}
         if(d2 && d2.success === false){
+          var codeNum = Number(d2.code);
+          var isAuth = codeNum === 401 || codeNum === 1000 || /令牌|验证|身份/.test(String(d2.msg || ""));
           var bizErr = new Error("智谱用量接口：" + (d2.msg || "业务失败").slice(0,80));
-          bizErr.code = /401|令牌|验证/.test(String(d2.code) + (d2.msg||"")) ? "auth" : "http";
-          if(!firstErr) firstErr = bizErr;
+          bizErr.code = isAuth ? "auth" : "http";
+          if(isAuth){ firstErr = bizErr; }        // 鉴权类错误要报出来
+          else if(!firstErr) firstErr = bizErr;
         }else{
           items = items.concat(zhipuWindowsFromLimits(d2));
         }
       }else if(!firstErr){
-        firstErr = new Error("智谱用量接口 HTTP " + res2.status);
-        firstErr.code = classify(res2.status);
+        var e5 = new Error("智谱用量接口 HTTP " + res2.status);
+        e5.code = classify(res2.status);
+        firstErr = e5;
       }
     }catch(err2){
       if(!firstErr) firstErr = err2;
     }
 
     if(!items.length){
-      // 两条线都没拿到数据，把错误抛出去，页面按 status 显示徽标
-      throw (firstErr || (function(){ var e = new Error("没有返回任何可用数据"); e.code="parse"; return e; })());
-    }
-    // 有部分数据但要提示错误时，把错误挂上去供 refreshAll 记录
-    if(firstErr && items.length){
-      items.partialError = firstErr.message;
+      // 一条都没拿到。如果只是「接口不存在」，给一句人话解释，而不是抛 404
+      if(softMiss.length && !firstErr){
+        var e = new Error("该账号没有可用的余额/用量接口（" + softMiss.join("、") + " 返回 404）。请到 open.bigmodel.cn → 资源包管理 查看后用手动添加录入");
+        e.code = "no_endpoint";
+        throw e;
+      }
+      throw (firstErr || (function(){ var x = new Error("没有返回任何可用数据"); x.code="parse"; return x; })());
     }
     return items;
   }
