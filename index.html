@@ -934,9 +934,34 @@
   if(hasKey) doRefresh(true);
 
   // 注册 Service Worker（让「添加到主屏幕」可用；必须是 https 或 localhost）
+  // 发现新版本时自动重载，避免「明明更新了手机还是旧版」
   if("serviceWorker" in navigator){
     window.addEventListener("load", function(){
-      navigator.serviceWorker.register("sw.js").catch(function(){});
+      navigator.serviceWorker.register("sw.js").then(function(reg){
+        reg.addEventListener("updatefound", function(){
+          var nw = reg.installing;
+          if(!nw) return;
+          nw.addEventListener("statechange", function(){
+            if(nw.state === "installed" && navigator.serviceWorker.controller){
+              // 有新版本在等待，让它接管并刷新一次
+              nw.postMessage("SKIP_WAITING");
+              var reloaded = false;
+              navigator.serviceWorker.addEventListener("controllerchange", function(){
+                if(reloaded) return;
+                reloaded = true;
+                location.reload();
+              });
+            }
+          });
+        });
+      }).catch(function(){});
+      // 每次回到页面时顺手查一次更新
+      document.addEventListener("visibilitychange", function(){
+        if(document.visibilityState === "visible" && navigator.serviceWorker.controller){
+          navigator.serviceWorker.controller.postMessage && navigator.serviceWorker.getRegistration()
+            .then(function(r){ return r && r.update(); }).catch(function(){});
+        }
+      });
     });
   }
 })();
