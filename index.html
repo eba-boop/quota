@@ -1155,25 +1155,46 @@
       return;
     }
     var eps = [
-      ["account-report", "https://www.bigmodel.cn/api/biz/account/query-customer-account-report"],
-      ["v4/balance", "https://open.bigmodel.cn/api/paas/v4/users/me/balance"],
-      ["quota/limit", "https://open.bigmodel.cn/api/monitor/usage/quota/limit"],
-      ["pkg-open", "https://open.bigmodel.cn/api/paas/v4/account/package/list"],
-      ["pkg-biz", "https://www.bigmodel.cn/api/biz/account/query-customer-package-report"]
+      ["账本汇总（现在用的）", "https://www.bigmodel.cn/api/biz/account/query-customer-account-report"],
+      ["资源包报表 A", "https://www.bigmodel.cn/api/biz/account/query-customer-package-report"],
+      ["资源包报表 B", "https://www.bigmodel.cn/api/biz/account/package-report"],
+      ["资源包报表 C", "https://www.bigmodel.cn/api/biz/account/query-package-report"],
+      ["资源明细 D", "https://www.bigmodel.cn/api/biz/account/query-customer-resource-report"],
+      ["账户明细 E", "https://www.bigmodel.cn/api/biz/account/query-customer-account-detail"],
+      ["open 域资源包", "https://open.bigmodel.cn/api/paas/v4/account/package/list"],
+      ["v4 余额", "https://open.bigmodel.cn/api/paas/v4/users/me/balance"],
+      ["套餐用量", "https://open.bigmodel.cn/api/monitor/usage/quota/limit"]
     ];
+    var hits = [];
     for(var i=0;i<eps.length;i++){
       var name = eps[i][0], url = eps[i][1];
       try{
         var r = await timeoutFetch(url, { method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" } }, 12000);
         var t = await r.text();
-        lines.push("\n──── " + name + " (" + r.status + ") ────");
-        lines.push(t.slice(0, 1800) || "(空响应)");
+        // 判断是否真的是「有数据」：不是鉴权失败、不是 404、body 里有内容
+        var bad = /身份验证失败|令牌验证失败|unauthorized|"success"\s*:\s*false\s*,?\s*"msg"\s*:\s*"身份/i.test(t);
+        var notFound = r.status === 404;
+        var empty = !t || t.length < 5;
+        var verdict = bad ? "鉴权失败" : (notFound ? "404 不存在" : (empty ? "空响应" : "✅ 有数据"));
+        if(verdict === "✅ 有数据"){
+          var hasPkg = /package|Package|资源包|points|Points|剩余|remain/i.test(t);
+          verdict += hasPkg ? "（含资源包/余量字段）" : "";
+          hits.push(name + " → " + url);
+        }
+        lines.push("\n──── " + name + "  [" + r.status + " " + verdict + "] ────");
+        lines.push(t.slice(0, 2000) || "(空)");
       }catch(err){
-        lines.push("\n──── " + name + " (网络错误) ────");
+        lines.push("\n──── " + name + " [网络错误] ────");
         lines.push(String(err && err.message || err).slice(0, 200));
       }
     }
-    showDiag(lines.join("\n"));
+    var head = "===== 智谱接口诊断报告 =====\n";
+    head += "时间：" + new Date().toLocaleString("zh-CN") + "\n";
+    head += hits.length
+      ? "可用接口：" + hits.length + " 个\n" + hits.map(function(x){ return "  · " + x; }).join("\n")
+      : "没有探测到返回数据的接口（除了账本汇总）";
+    head += "\n\n把下面全部内容复制发给开发者即可。\n";
+    showDiag(head + lines.join("\n"));
   }
   function showDiag(text){
     // 脱敏：把可能出现的 token / key 片段遮掉
@@ -1190,8 +1211,24 @@
     close.textContent = "关闭";
     close.style.cssText = "position:fixed;right:8%;bottom:14%;z-index:10000;padding:10px 18px;" +
       "border-radius:10px;border:0;background:#4a4ae0;color:#fff;font-size:15px";
-    close.onclick = function(){ ta.remove(); close.remove(); };
+    close.onclick = function(){ ta.remove(); close.remove(); cp.remove(); };
+    var cp = document.createElement("button");
+    cp.textContent = "复制全部";
+    cp.style.cssText = "position:fixed;left:8%;bottom:14%;z-index:10000;padding:10px 18px;" +
+      "border-radius:10px;border:0;background:#1f9d55;color:#fff;font-size:15px";
+    cp.onclick = function(){
+      ta.focus(); ta.select();
+      var done = false;
+      try{ done = document.execCommand("copy"); }catch(e){}
+      if(!done && navigator.clipboard){
+        navigator.clipboard.writeText(safe).then(function(){ cp.textContent = "已复制 ✓"; })
+          .catch(function(){ cp.textContent = "请长按手动复制"; });
+        return;
+      }
+      cp.textContent = done ? "已复制 ✓" : "请长按手动复制";
+    };
     document.body.appendChild(ta);
+    document.body.appendChild(cp);
     document.body.appendChild(close);
     ta.focus(); ta.select();
   }
