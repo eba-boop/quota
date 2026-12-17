@@ -62,6 +62,32 @@
   @media (min-width:640px){ .grid{grid-template-columns:1fr 1fr} }
   .card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
     padding:15px 14px 12px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column;gap:9px}
+
+  /* ===== 平台分组（折叠） ===== */
+  #grid{display:flex;flex-direction:column;gap:10px}
+  .group{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+  .group.open{border-color:#c7c9f5}
+  .group-head{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+    background:transparent;border:0;font:inherit;color:inherit;cursor:pointer;text-align:left;
+    padding:13px 14px;position:relative;transition:background .15s}
+  .group-head:active{background:#f7f8fc}
+  .group-head::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--green)}
+  .group-head.tone-warn::before{background:var(--orange)}
+  .group-head.tone-bad::before{background:var(--red)}
+  .group-head.tone-muted::before{background:#c9cedb}
+  .gh-left{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+  .gh-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:var(--green)}
+  .gh-dot.t-warn{background:var(--orange)} .gh-dot.t-bad{background:var(--red)} .gh-dot.t-muted{background:#c9cedb}
+  .gh-text{min-width:0}
+  .gh-name{font-size:14.5px;font-weight:700;letter-spacing:-.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gh-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gh-right{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .gh-value{font-size:17px;font-weight:700;letter-spacing:-.3px;font-variant-numeric:tabular-nums}
+  .gh-value small{font-size:11px;font-weight:500;color:var(--muted);margin-left:2px}
+  .gh-caret{font-size:12px;color:var(--muted);width:14px;text-align:center}
+  .group-body{display:none;padding:0 10px 10px;flex-direction:column;gap:9px}
+  .group.open .group-body{display:flex}
+  .group-body .card{box-shadow:none;border-radius:11px;background:#fbfbfd}
   .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--green)}
   .card.warn::before{background:var(--orange)} .card.bad::before{background:var(--red)} .card.muted::before{background:#c9cedb}
   .card.muted{background:#fbfbfd}
@@ -449,7 +475,105 @@
     }
     $("#empty").style.display = "none";
 
+    renderGroups(list);
+  }
+
+  // ---------- 按平台分组渲染（默认折叠，点开展开明细） ----------
+  var openGroups = {};   // 记住哪些平台是展开的
+  // 测试钩子：允许外部展开某组（生产环境无副作用）
+  if(typeof globalThis !== "undefined"){
+    globalThis.__openGroup = function(gid){ openGroups[gid] = true; if(typeof render === "function") render(); };
+    globalThis.__openGroupsState = function(){ return openGroups; };
+  }
+
+  function renderGroups(list){
+    var grid = $("#grid");
+    grid.innerHTML = "";
+
+    // 按 provider 分组（手动项归到「手动录入」）
+    var groups = {};
     list.forEach(function(a){
+      var gid = a.provider || "manual";
+      if(!groups[gid]) groups[gid] = { id:gid, name:a.providerName || "手动录入", items:[] };
+      groups[gid].items.push(a);
+    });
+
+    // 分组排序：有异常的优先，其次按主余额大小降序
+    var gArr = Object.keys(groups).map(function(k){ return groups[k]; });
+    gArr.forEach(function(g){
+      var order = { bad:0, warn:1, ok:2, muted:3 };
+      g.items.sort(function(x,y){ return (order[x.tone]||9) - (order[y.tone]||9); });
+      // 该组最差状态决定整组色调
+      g.tone = g.items.reduce(function(acc, x){
+        var o = { bad:0, warn:1, ok:2, muted:3 };
+        return (o[x.tone]||9) < (o[acc]||9) ? x.tone : acc;
+      }, "ok");
+      // 主数值：取 primary 项；没有就取第一个有值的
+      var p = g.items.filter(function(x){ return x.primary && x.value != null && isFinite(x.value); })[0];
+      if(!p) p = g.items.filter(function(x){ return x.value != null && isFinite(x.value); })[0];
+      g.mainValue = p ? p.value : null;
+      g.mainUnit = p ? (p.unit || "元") : "";
+      // 该组最紧急的到期日
+      var withExp = g.items.filter(function(x){ return x.expireAt; });
+      g.soonest = withExp.sort(function(x,y){ return new Date(x.expireAt) - new Date(y.expireAt); })[0] || null;
+      // 异常数
+      g.abnormalCount = g.items.filter(function(x){ return x.abnormal || x.expired || x.expiring; }).length;
+    });
+    gArr.sort(function(x,y){
+      var o = { bad:0, warn:1, ok:2, muted:3 };
+      return (o[x.tone]||9) - (o[y.tone]||9);
+    });
+
+    gArr.forEach(function(g){
+      var isOpen = !!openGroups[g.id];
+      var wrap = document.createElement("div");
+      wrap.className = "group " + (isOpen ? "open" : "") ;
+      wrap.setAttribute("data-group", g.id);
+
+      // —— 组头（折叠状态）——
+      var head = document.createElement("button");
+      head.type = "button";
+      head.className = "group-head tone-" + (g.tone || "ok");
+      head.setAttribute("data-group-toggle", g.id);
+
+      var subBits = [];
+      if(g.items.length > 1) subBits.push(g.items.length + " 项");
+      if(g.abnormalCount) subBits.push(g.abnormalCount + " 项待处理");
+      if(g.soonest && g.soonest.expireAt){
+        var dd = Math.ceil((new Date(g.soonest.expireAt) - Date.now()) / 864e5);
+        if(dd >= 0 && dd <= EXPIRE_SOON_DAYS) subBits.push(dd + " 天后到期");
+      }
+
+      var headHtml =
+        '<div class="gh-left">' +
+          '<span class="gh-dot t-' + esc(g.tone) + '"></span>' +
+          '<div class="gh-text">' +
+            '<div class="gh-name">' + esc(g.name) + '</div>' +
+            (subBits.length ? '<div class="gh-sub">' + esc(subBits.join(" · ")) + '</div>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="gh-right">' +
+          '<div class="gh-value">' + (g.mainValue == null ? "—" : fmtNum(g.mainValue)) + '<small>' + esc(g.mainUnit) + '</small></div>' +
+          '<span class="gh-caret">' + (isOpen ? "▾" : "▸") + '</span>' +
+        '</div>';
+      head.innerHTML = headHtml;
+      wrap.appendChild(head);
+
+      // —— 明细区（展开后显示）——
+      var body = document.createElement("div");
+      body.className = "group-body";
+      if(isOpen){
+        g.items.forEach(function(a){
+          body.appendChild(mkCard(a));
+        });
+      }
+      wrap.appendChild(body);
+      grid.appendChild(wrap);
+    });
+  }
+
+  // 单张明细卡
+  function mkCard(a){
       var card = document.createElement("div");
       card.className = "card " + (a.tone || "ok");
       var when = a.source === "manual" ? "录入于 " + fmtTime(a.lastOkAt) : (a.lastOkAt ? "上次成功 " + fmtTime(a.lastOkAt) : "从未成功");
@@ -463,7 +587,6 @@
       if(a.abnormal && a.error) html += '<div class="errbox">' + esc(a.badgeText) + "：" + esc(a.error) + '</div>';
       if(a.status === "deprecated") html += '<div class="tipbox">去控制台看余额后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
       if(a.status === "no_endpoint") html += '<div class="tipbox">这个账号没有开放余额查询接口。去 open.bigmodel.cn → 资源包管理 看到余量后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
-      // 手动项：到期 = 额度作废；接口项（如智谱套餐窗口）：那是重置时间，不是作废
       if(a.expireAt){
         var isReset = a.source !== "manual";
         html += '<div class="meta"><span>' + (isReset ? "重置于 " : "到期 ") + fmtFull(a.expireAt) + '</span><span>' +
@@ -474,8 +597,7 @@
         html += '<div class="card-foot"><button data-edit="' + esc(a.key) + '">编辑</button><button class="del" data-del="' + esc(a.key) + '">删除</button></div>';
       }
       card.innerHTML = html;
-      grid.appendChild(card);
-    });
+      return card;
   }
 
   // ---------- 抓取 ----------
@@ -601,30 +723,75 @@
     return items;
   }
 
-  // 资源包余量：余额接口有时会带回 packageInfo[]，里面有 remainingPoints / originPoints
+  // 资源包明细：智谱不同账号/不同接口返回的字段名不一致，这里做宽松兼容
+  // 支持的容器：packageInfo[] / packages[] / data.packageList[] / data.list[]
+  // 支持的余量字段：remainingPoints / remainPoints / remaining / balance / remainAmount
+  // 支持的总量字段：originPoints / totalPoints / total / originAmount
+  // 支持的名称字段：packageName / name / title / productName
+  // 支持的到期字段：endTime / expireTime / expireAt / validEndTime / endDate
   function zhipuItemsFromPackages(data){
-    var pkgs = data && (data.packageInfo || (data.balanceInfo && data.balanceInfo.packageInfo));
-    if(!Array.isArray(pkgs)) return [];
+    if(!data) return [];
+    var candidates = [
+      data.packageInfo,
+      data.packages,
+      data.packageList,
+      data.data && data.data.packageInfo,
+      data.data && data.data.packages,
+      data.data && data.data.packageList,
+      data.data && data.data.list,
+      (data.balanceInfo && data.balanceInfo.packageInfo),
+      (data.data && data.data.balanceInfo && data.data.balanceInfo.packageInfo)
+    ];
+    var pkgs = null;
+    for(var i=0;i<candidates.length;i++){
+      if(Array.isArray(candidates[i]) && candidates[i].length){ pkgs = candidates[i]; break; }
+    }
+    if(!pkgs) return [];
+
+    function pick(obj, names){
+      for(var j=0;j<names.length;j++){
+        if(obj[names[j]] !== undefined && obj[names[j]] !== null) return obj[names[j]];
+      }
+      return undefined;
+    }
     var out = [];
-    pkgs.forEach(function(p, i){
-      if(!p) return;
-      var left = p.remainingPoints !== undefined ? Number(p.remainingPoints) : null;
-      if(left === null || !isFinite(left)) return;
-      var name = String(p.packageName || ("资源包 " + (i + 1)));
-      var end = p.endTime || p.expireTime;
+    pkgs.forEach(function(p, idx){
+      if(!p || typeof p !== "object") return;
+      var leftRaw = pick(p, ["remainingPoints","remainPoints","remaining","balance","remainAmount","remainBalance"]);
+      if(leftRaw === undefined) return;
+      var left = Number(leftRaw);
+      if(!isFinite(left)) return;
+
+      var totalRaw = pick(p, ["originPoints","totalPoints","total","originAmount","initBalance"]);
+      var total = totalRaw !== undefined ? Number(totalRaw) : null;
+
+      var name = String(pick(p, ["packageName","name","title","productName","packageType"]) || ("资源包 " + (idx + 1)));
+
+      var endRaw = pick(p, ["endTime","expireTime","expireAt","validEndTime","endDate","expiredTime"]);
       var exp = null;
-      if(end){
-        var d = new Date(typeof end === "number" ? end : String(end).replace(" ", "T"));
+      if(endRaw){
+        var d = new Date(typeof endRaw === "number" ? endRaw : String(endRaw).replace(" ", "T"));
         if(!isNaN(d.getTime())) exp = d.toISOString();
       }
+
+      // 名称带「包」一般说明是资源包，用「点」；否则沿用「元」
+      var isPoints = /包|积分|点/.test(name) || p.remainingPoints !== undefined || p.originPoints !== undefined;
+      var unit = isPoints ? "点" : "元";
+
+      var note = "";
+      if(total !== null && isFinite(total) && total > 0){
+        var pctUsed = Math.round((1 - left / total) * 100);
+        note = "总量 " + fmtNum(total) + " · 已用 " + pctUsed + "%";
+      }
+
       out.push({
-        key: "zhipu:pkg:" + (p.packageId || i),
+        key: "zhipu:pkg:" + (p.packageId || p.id || idx),
         label: name,
         value: left,
-        unit: "点",
+        unit: unit,
         primary: false,
         expireAt: exp,
-        note: p.originPoints !== undefined ? ("总量 " + fmtNum(Number(p.originPoints))) : ""
+        note: note
       });
     });
     return out;
@@ -1043,6 +1210,14 @@
   });
 
   $("#grid").addEventListener("click", function(e){
+    // 平台分组折叠 / 展开
+    var head = e.target.closest("[data-group-toggle]");
+    if(head){
+      var gid = head.getAttribute("data-group-toggle");
+      openGroups[gid] = !openGroups[gid];
+      render();
+      return;
+    }
     var editBtn = e.target.closest("[data-edit]");
     if(editBtn){
       var k = editBtn.getAttribute("data-edit");
