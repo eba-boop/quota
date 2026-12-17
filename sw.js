@@ -3,7 +3,7 @@
 //   - 页面导航（HTML）走 network-first，保证更新能拿到新版，断网才回落缓存
 //   - 图标/manifest 等静态资源走 cache-first（这些几乎不变）
 //   - 跨域接口请求完全不拦截（余额必须实时）
-const CACHE = "quota-hub-v7";
+const CACHE = "quota-hub-v8";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
