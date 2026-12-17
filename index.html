@@ -613,7 +613,7 @@
         '<div class="meta"><span>' + esc(when) + '</span><span>尝试 ' + fmtTime(a.lastAttemptAt) + '</span></div>';
       if(a.abnormal && a.error) html += '<div class="errbox">' + esc(a.badgeText) + "：" + esc(a.error) + '</div>';
       if(a.status === "deprecated") html += '<div class="tipbox">去控制台看余额后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
-      if(a.status === "no_endpoint") html += '<div class="tipbox">这个账号没有开放余额查询接口。去 open.bigmodel.cn → 资源包管理 看到余量后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
+      if(a.status === "no_endpoint") html += '<div class="tipbox">这个账号暂时查不到额度。如果确实有资源包，去 ⚙ 设置 点「诊断智谱接口」，把结果发给开发者；也可以看到余量后用「＋ 手动添加」录一条。</div>';
       if(a.expireAt){
         var isReset = a.source !== "manual";
         html += '<div class="meta"><span>' + (isReset ? "重置于 " : "到期 ") + fmtFull(a.expireAt) + '</span><span>' +
@@ -750,77 +750,122 @@
     return items;
   }
 
-  // 资源包明细：智谱不同账号/不同接口返回的字段名不一致，这里做宽松兼容
-  // 支持的容器：packageInfo[] / packages[] / data.packageList[] / data.list[]
-  // 支持的余量字段：remainingPoints / remainPoints / remaining / balance / remainAmount
-  // 支持的总量字段：originPoints / totalPoints / total / originAmount
-  // 支持的名称字段：packageName / name / title / productName
-  // 支持的到期字段：endTime / expireTime / expireAt / validEndTime / endDate
-  function zhipuItemsFromPackages(data){
-    if(!data) return [];
-    var candidates = [
-      data.packageInfo,
-      data.packages,
-      data.packageList,
-      data.data && data.data.packageInfo,
-      data.data && data.data.packages,
-      data.data && data.data.packageList,
-      data.data && data.data.list,
-      (data.balanceInfo && data.balanceInfo.packageInfo),
-      (data.data && data.data.balanceInfo && data.data.balanceInfo.packageInfo)
-    ];
-    var pkgs = null;
-    for(var i=0;i<candidates.length;i++){
-      if(Array.isArray(candidates[i]) && candidates[i].length){ pkgs = candidates[i]; break; }
-    }
-    if(!pkgs) return [];
+  // ── 资源包明细 ─────────────────────────────────────────────
+  // 真实接口：GET https://www.bigmodel.cn/api/biz/tokenAccounts/list/my
+  //   params: pageNum / pageSize / filterEnabled
+  //   resp:   { code:200, rows:[ {...} ], total:N }
+  // 每行的真实字段（从控制台前端 JS 反查确认）：
+  //   resourcePackageName   资源包名称
+  //   tokenBalance          当前余额（剩余 tokens 或 剩余次数）
+  //   availableBalance      当前可用余额（扣掉预冻结后，有微调/部署时才会小于 tokenBalance）
+  //   consumeType           TOKENS | TIMES
+  //   tokenPurpose          PRIVATE_INSTANCE → 算力单元
+  //   type                  pay=付费 / give=赠送
+  //   displayStatus         ACTIVE(生效中) | USED_UP(已用完) | EXPIRED(过期)
+  //   displayStatusDesc     状态中文
+  //   purchaseTime / effectiveTime / packageExpirationTime
+  //   suitableScene         适用场景说明
+  //
+  // 单位规则照搬官方：TIMES→次，TOKENS→tokens，PRIVATE_INSTANCE→算力单元，其余不带单位
+  function zhipuUnitOf(p){
+    if(!p) return "";
+    if(p.consumeType === "TIMES") return "次";
+    if(p.consumeType === "TOKENS") return "tokens";
+    if(p.tokenPurpose === "PRIVATE_INSTANCE") return "算力单元";
+    return "";
+  }
+  function zhipuParseTime(v){
+    if(v === null || v === undefined || v === "") return null;
+    var d = new Date(typeof v === "number" ? v : String(v).replace(" ", "T"));
+    return isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  function zhipuItemsFromPackages(payload){
+    if(!payload) return [];
+    // 真实结构在 rows；同时兼容之前猜过的几种容器，防止换账号/换版本
+    var rows = null;
+    if(Array.isArray(payload.rows)) rows = payload.rows;
+    else if(Array.isArray(payload.data) && payload.data.length) rows = payload.data;
+    else if(Array.isArray(payload.data && payload.data.rows)) rows = payload.data.rows;
+    if(!rows) return [];
 
-    function pick(obj, names){
-      for(var j=0;j<names.length;j++){
-        if(obj[names[j]] !== undefined && obj[names[j]] !== null) return obj[names[j]];
-      }
-      return undefined;
-    }
     var out = [];
-    pkgs.forEach(function(p, idx){
+    rows.forEach(function(p, idx){
       if(!p || typeof p !== "object") return;
-      var leftRaw = pick(p, ["remainingPoints","remainPoints","remaining","balance","remainAmount","remainBalance"]);
-      if(leftRaw === undefined) return;
+      var status = String(p.displayStatus || "").toUpperCase();
+      if(status === "EXPIRED") return;              // 已过期的不再占用版面
+
+      var leftRaw = p.availableBalance !== undefined && p.availableBalance !== null
+        ? p.availableBalance : p.tokenBalance;
+      if(leftRaw === undefined || leftRaw === null) return;
       var left = Number(leftRaw);
       if(!isFinite(left)) return;
 
-      var totalRaw = pick(p, ["originPoints","totalPoints","total","originAmount","initBalance"]);
-      var total = totalRaw !== undefined ? Number(totalRaw) : null;
-
-      var name = String(pick(p, ["packageName","name","title","productName","packageType"]) || ("资源包 " + (idx + 1)));
-
-      var endRaw = pick(p, ["endTime","expireTime","expireAt","validEndTime","endDate","expiredTime"]);
-      var exp = null;
-      if(endRaw){
-        var d = new Date(typeof endRaw === "number" ? endRaw : String(endRaw).replace(" ", "T"));
-        if(!isNaN(d.getTime())) exp = d.toISOString();
+      var total = null;
+      if(p.tokenBalance !== undefined && p.tokenBalance !== null && p.availableBalance !== undefined){
+        var tb = Number(p.tokenBalance);
+        if(isFinite(tb)) total = tb;
       }
 
-      // 名称带「包」一般说明是资源包，用「点」；否则沿用「元」
-      var isPoints = /包|积分|点/.test(name) || p.remainingPoints !== undefined || p.originPoints !== undefined;
-      var unit = isPoints ? "点" : "元";
+      var unit = zhipuUnitOf(p);
+      var name = String(p.resourcePackageName || ("资源包 " + (idx + 1)));
 
-      var note = "";
-      if(total !== null && isFinite(total) && total > 0){
-        var pctUsed = Math.round((1 - left / total) * 100);
-        note = "总量 " + fmtNum(total) + " · 已用 " + pctUsed + "%";
-      }
+      var bits = [];
+      if(p.type === "give") bits.push("赠送");
+      else if(p.type === "pay") bits.push("付费");
+      if(status === "USED_UP") bits.push("已用完");
+      if(p.suitableScene) bits.push(String(p.suitableScene).slice(0, 18));
 
       out.push({
-        key: "zhipu:pkg:" + (p.packageId || p.id || idx),
+        key: "zhipu:pkg:" + (p.id || p.tokenAccountId || p.resourcePackageId || idx),
         label: name,
         value: left,
-        unit: unit,
+        unit: unit || "点",
         primary: false,
-        expireAt: exp,
-        note: note
+        expireAt: zhipuParseTime(p.packageExpirationTime),
+        note: bits.join(" · "),
+        _status: status
       });
     });
+
+    // 从「生效中」的资源包里挑主数值：单位一致的先分堆，取条目最多（并列取总量最大）的那一堆求和
+    var active = out.filter(function(x){ return x._status !== "USED_UP"; });
+    if(active.length){
+      var byUnit = {};
+      active.forEach(function(x){
+        var u = x.unit || "点";
+        (byUnit[u] = byUnit[u] || []).push(x);
+      });
+      var bestUnit = null, bestScore = -1, bestTotal = -1;
+      Object.keys(byUnit).forEach(function(u){
+        var g = byUnit[u];
+        var sum = g.reduce(function(a, x){ return a + x.value; }, 0);
+        if(g.length > bestScore || (g.length === bestScore && sum > bestTotal)){
+          bestUnit = u; bestScore = g.length; bestTotal = sum;
+        }
+      });
+      if(bestUnit !== null && bestTotal >= 0){
+        active.forEach(function(x){
+          if((x.unit || "点") === bestUnit && x.value === bestTotal && active.length > 1) x.primary = false;
+        });
+        // 主项：单包直接用它，多包用合计
+        if(bestScore === 1){
+          active.filter(function(x){ return (x.unit || "点") === bestUnit; })[0].primary = true;
+        }else{
+          out.push({
+            key: "zhipu:pkg:total",
+            label: "资源包合计",
+            value: bestTotal,
+            unit: bestUnit,
+            primary: true,
+            expireAt: active
+              .filter(function(x){ return (x.unit || "点") === bestUnit && x.expireAt; })
+              .sort(function(a, b){ return new Date(a.expireAt) - new Date(b.expireAt); })[0]?.expireAt || null,
+            note: bestScore + " 个生效中的包" + (Object.keys(byUnit).length > 1 ? " · 其他单位未计入" : "")
+          });
+        }
+      }
+    }
+    out.forEach(function(x){ delete x._status; });
     return out;
   }
 
@@ -861,8 +906,43 @@
     var authErr = null;       // 鉴权类错误（Key 无效），必须报出来
     var softMiss = [];        // 接口对该账号不存在 / 不适用 → 不算错误
 
-    // ── 通道 1：账本接口（资源包 / 充值余额用户的主入口）
-    // 域名是 www.bigmodel.cn，不在 open 域下；返回 availableBalance / rechargeAmount / giveAmount
+    function noteAuth(msg, code){
+      if(Number(code) === 401 || /令牌|验证|身份|未登录/.test(String(msg || ""))){
+        if(!authErr) authErr = new Error("Key 无效：" + String(msg || "").slice(0, 60));
+        return true;
+      }
+      return false;
+    }
+
+    // ── 通道 1：资源包列表（资源包用户的主入口）
+    // GET https://www.bigmodel.cn/api/biz/tokenAccounts/list/my?pageNum=1&pageSize=100&filterEnabled=false
+    // 已实测该域名回显 Access-Control-Allow-Origin，浏览器可直连
+    var pkgItems = [];
+    try{
+      var rp = await timeoutFetch(
+        "https://www.bigmodel.cn/api/biz/tokenAccounts/list/my?pageNum=1&pageSize=100&filterEnabled=false",
+        { method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" } }
+      );
+      var tp = await rp.text();
+      if(rp.status === 404){
+        softMiss.push("资源包列表");
+      }else{
+        var dp = null;
+        try{ dp = JSON.parse(tp); }catch(_){}
+        if(dp && (dp.code === 200 || dp.success === true)){
+          pkgItems = zhipuItemsFromPackages(dp);
+          if(!pkgItems.length) softMiss.push("资源包列表（当前无生效中的包）");
+        }else if(dp && dp.code !== undefined){
+          // code 404 是「接口不存在」，1000 是「身份验证失败」，其余归为软失败
+          if(noteAuth(dp.msg || dp.message, dp.code)){ /* 鉴权问题，记下来 */ }
+          else if(Number(dp.code) === 404) softMiss.push("资源包列表");
+          else softMiss.push("资源包列表");
+        }
+      }
+    }catch(ePkg){}
+
+    // ── 通道 2：账本汇总（现金余额）
+    // 纯资源包账号这里会返回 availableBalance:0，全 0 时不显示，避免「0 元」误导
     try{
       var res1 = await timeoutFetch("https://www.bigmodel.cn/api/biz/account/query-customer-account-report", {
         method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" }
@@ -870,37 +950,43 @@
       var t1 = await res1.text();
       if(res1.status === 404){
         softMiss.push("账本接口");
-      }else if(res1.ok){
+      }else{
         var d1 = null;
         try{ d1 = JSON.parse(t1); }catch(_){}
         if(d1 && d1.success === false){
-          var isAuth1 = Number(d1.code) === 401 || /令牌|验证|身份/.test(String(d1.msg || ""));
-          if(isAuth1) authErr = new Error("Key 无效：" + (d1.msg || "").slice(0,60));
-          else softMiss.push("账本接口");
+          noteAuth(d1.msg, d1.code) || softMiss.push("账本接口");
         }else{
           var bd = d1 && (d1.data || d1);
           if(bd){
-            var avail = bd.availableBalance !== undefined ? bd.availableBalance
-                      : (bd.balance !== undefined ? bd.balance : null);
-            var recharge = bd.rechargeAmount !== undefined ? bd.rechargeAmount : null;
-            var give = bd.giveAmount !== undefined ? bd.giveAmount : null;
-            if(avail !== null && isFinite(Number(avail))){
-              items.push({ key:"zhipu:avail:CNY", label:"可用余额", value:Number(avail), unit:"元", primary:true });
+            var avail = Number(bd.availableBalance !== undefined ? bd.availableBalance : bd.balance);
+            var recharge = bd.rechargeAmount !== undefined ? Number(bd.rechargeAmount) : null;
+            var give = bd.giveAmount !== undefined ? Number(bd.giveAmount) : null;
+            // 全 0 = 纯资源包用户，没有现金余额，不显示这一条
+            if(isFinite(avail) && avail > 0){
+              items.push({ key:"zhipu:avail:CNY", label:"现金可用余额", value:avail, unit:"元", primary:false });
             }
-            if(recharge !== null && isFinite(Number(recharge))){
-              items.push({ key:"zhipu:recharge:CNY", label:"累计充值", value:Number(recharge), unit:"元", primary:false });
+            if(recharge !== null && isFinite(recharge) && recharge > 0){
+              items.push({ key:"zhipu:recharge:CNY", label:"累计充值", value:recharge, unit:"元", primary:false });
             }
-            if(give !== null && isFinite(Number(give))){
-              items.push({ key:"zhipu:give:CNY", label:"累计赠送", value:Number(give), unit:"元", primary:false });
+            if(give !== null && isFinite(give) && give > 0){
+              items.push({ key:"zhipu:give:CNY", label:"累计赠送", value:give, unit:"元", primary:false });
             }
-            // 资源包明细（如果带回）
-            items = items.concat(zhipuItemsFromPackages(d1));
           }
         }
       }
-    }catch(e1){ /* 网络问题，交给后面的通道判断 */ }
+    }catch(e1){}
 
-    // ── 通道 2：旧版资源接口（部分账号有，部分账号 404）
+    // 资源包明细接在现金项之后
+    items = items.concat(pkgItems);
+
+    // 主数值优先级：资源包合计 > 现金可用余额
+    // （纯资源包账号账本返回 0，现金项根本不会出现，所以这里只在两者都有时生效）
+    if(!items.some(function(x){ return x.primary; })){
+      var cashItem = items.filter(function(x){ return x.key === "zhipu:avail:CNY"; })[0];
+      if(cashItem) cashItem.primary = true;
+    }
+
+    // ── 通道 3：旧版余额接口（部分账号有，多数账号 404）
     try{
       var res = await timeoutFetch("https://open.bigmodel.cn/api/paas/v4/users/me/balance", {
         method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" }
@@ -912,22 +998,19 @@
         var data;
         try{ data = JSON.parse(text); }catch(_){}
         if(data && data.error){
-          if(/401|令牌|验证/.test(String(data.error.code) + data.error.message)){
-            authErr = authErr || new Error("Key 无效：" + String(data.error.message || "").slice(0,60));
-          }
+          noteAuth(data.error.message, data.error.code);
         }else if(data){
           var balItems = zhipuItemsFromBalance(data);
           if(balItems){
-            // 通道 1 已给出可用余额时，这里只补现金/赠金明细，避免重复计入合计
+            // 已经有可用余额时，这里只补现金/赠金明细，避免重复计入合计
             var hasAvail = items.some(function(x){ return x.primary; });
             balItems.forEach(function(x){ if(!(hasAvail && x.primary)) items.push(x); });
           }
-          items = items.concat(zhipuItemsFromPackages(data));
         }
       }
     }catch(e2){}
 
-    // ── 通道 3：Coding Plan 用量接口（只有订阅了 Coding Plan 的账号才有数据）
+    // ── 通道 4：Coding Plan 用量接口（只有订阅了 Coding Plan 的账号才有数据）
     try{
       var res2 = await timeoutFetch("https://open.bigmodel.cn/api/monitor/usage/quota/limit", {
         method:"GET", headers:{ Authorization: token, Accept:"application/json" }
@@ -955,9 +1038,10 @@
     if(authErr && !items.length) throw authErr;
 
     if(!items.length){
-      var e = new Error("这个账号没有开放余额查询接口" +
-        (softMiss.length ? "（" + softMiss.join("、") + " 不可用）" : "") +
-        "。请到 open.bigmodel.cn → 资源包管理 查看余量后，用「＋ 手动添加」录入一条，到期前会自动提醒你");
+      var e = new Error("这个账号查不到任何额度" +
+        (softMiss.length ? "（" + softMiss.join("、") + " 无数据）" : "") +
+        "。如果确实有资源包，点 ⚙ 设置 →「诊断智谱接口」把结果发给开发者；" +
+        "也可以到 open.bigmodel.cn → 资源包管理 看到余量后，用「＋ 手动添加」录一条");
       e.code = "no_endpoint";
       throw e;
     }
@@ -1175,15 +1259,10 @@
       return;
     }
     var eps = [
-      ["账本汇总（现在用的）", "https://www.bigmodel.cn/api/biz/account/query-customer-account-report"],
-      ["资源包报表 A", "https://www.bigmodel.cn/api/biz/account/query-customer-package-report"],
-      ["资源包报表 B", "https://www.bigmodel.cn/api/biz/account/package-report"],
-      ["资源包报表 C", "https://www.bigmodel.cn/api/biz/account/query-package-report"],
-      ["资源明细 D", "https://www.bigmodel.cn/api/biz/account/query-customer-resource-report"],
-      ["账户明细 E", "https://www.bigmodel.cn/api/biz/account/query-customer-account-detail"],
-      ["open 域资源包", "https://open.bigmodel.cn/api/paas/v4/account/package/list"],
-      ["v4 余额", "https://open.bigmodel.cn/api/paas/v4/users/me/balance"],
-      ["套餐用量", "https://open.bigmodel.cn/api/monitor/usage/quota/limit"]
+      ["★ 资源包列表（已确认）", "https://www.bigmodel.cn/api/biz/tokenAccounts/list/my?pageNum=1&pageSize=100&filterEnabled=false"],
+      ["账本汇总（现金余额）", "https://www.bigmodel.cn/api/biz/account/query-customer-account-report"],
+      ["套餐用量（Coding Plan）", "https://open.bigmodel.cn/api/monitor/usage/quota/limit"],
+      ["v4 余额（多数账号 404）", "https://open.bigmodel.cn/api/paas/v4/users/me/balance"]
     ];
     var hits = [];
     for(var i=0;i<eps.length;i++){
@@ -1191,17 +1270,38 @@
       try{
         var r = await timeoutFetch(url, { method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" } }, 12000);
         var t = await r.text();
-        // 判断是否真的是「有数据」：不是鉴权失败、不是 404、body 里有内容
-        var bad = /身份验证失败|令牌验证失败|unauthorized|"success"\s*:\s*false\s*,?\s*"msg"\s*:\s*"身份/i.test(t);
-        var notFound = r.status === 404;
-        var empty = !t || t.length < 5;
-        var verdict = bad ? "鉴权失败" : (notFound ? "404 不存在" : (empty ? "空响应" : "✅ 有数据"));
-        if(verdict === "✅ 有数据"){
-          var hasPkg = /package|Package|资源包|points|Points|剩余|remain/i.test(t);
-          verdict += hasPkg ? "（含资源包/余量字段）" : "";
-          hits.push(name + " → " + url);
+        var verdict, isHit = false;
+        var parsed = null;
+        try{ parsed = JSON.parse(t); }catch(_){}
+
+        if(r.status === 404){
+          verdict = "❌ 路径不存在";
+        }else if(parsed && (Number(parsed.code) === 404 || /接口不存在/.test(String(parsed.msg || "")))){
+          // 关键：biz 层用 code:404 + HTTP 200 表示「接口不存在」，不能算有数据
+          verdict = "❌ 接口不存在（code 404）";
+        }else if(parsed && (String(parsed.code) === "1000" || /身份验证失败|令牌验证失败|未登录/.test(String(parsed.msg || "")))){
+          verdict = "🔑 Key 无效 / 未授权";
+        }else if(parsed && parsed.success === false && /coding\s*plan/i.test(String(parsed.msg || ""))){
+          verdict = "⚪ 未订阅 Coding Plan";
+        }else if(!t || t.length < 5){
+          verdict = "⚪ 空响应";
+        }else{
+          // 真正有数据：rows 非空，或 data 里有非 null 字段
+          var rowsN = 0;
+          if(parsed){
+            if(Array.isArray(parsed.rows)) rowsN = parsed.rows.length;
+            else if(Array.isArray(parsed.data)) rowsN = parsed.data.length;
+            else if(parsed.data && Array.isArray(parsed.data.rows)) rowsN = parsed.data.rows.length;
+          }
+          if(rowsN > 0){ verdict = "✅ 有数据（" + rowsN + " 行）"; isHit = true; }
+          else if(parsed && parsed.data && Object.keys(parsed.data).some(function(k){ return parsed.data[k] !== null; })){
+            verdict = "✅ 有数据（data 字段）"; isHit = true;
+          }else{
+            verdict = "⚪ 响应为空";
+          }
         }
-        lines.push("\n──── " + name + "  [" + r.status + " " + verdict + "] ────");
+        if(isHit) hits.push(name + " → " + url);
+        lines.push("\n──── " + name + "  [HTTP " + r.status + " " + verdict + "] ────");
         lines.push(t.slice(0, 2000) || "(空)");
       }catch(err){
         lines.push("\n──── " + name + " [网络错误] ────");
@@ -1211,8 +1311,8 @@
     var head = "===== 智谱接口诊断报告 =====\n";
     head += "时间：" + new Date().toLocaleString("zh-CN") + "\n";
     head += hits.length
-      ? "可用接口：" + hits.length + " 个\n" + hits.map(function(x){ return "  · " + x; }).join("\n")
-      : "没有探测到返回数据的接口（除了账本汇总）";
+      ? "真正返回数据的接口：" + hits.length + " 个\n" + hits.map(function(x){ return "  · " + x; }).join("\n")
+      : "没有任何接口返回数据";
     head += "\n\n把下面全部内容复制发给开发者即可。\n";
     showDiag(head + lines.join("\n"));
   }
