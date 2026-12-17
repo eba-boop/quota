@@ -50,6 +50,7 @@
   .sum-card .k{font-size:11.5px;color:var(--muted);font-weight:600;letter-spacing:.2px}
   .sum-card .v{font-size:20px;font-weight:700;letter-spacing:-.3px;font-variant-numeric:tabular-nums;margin-top:2px}
   .sum-card .v small{font-size:12px;font-weight:500;color:var(--muted);margin-left:2px}
+  .sum-card .sub{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.3}
 
   .alerts{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
   .alert{display:flex;gap:8px;align-items:flex-start;padding:11px 12px;border-radius:12px;font-size:13px;line-height:1.5}
@@ -183,6 +184,21 @@
       <div class="hint">open.bigmodel.cn → API Keys（格式是 id.secret，不是 sk- 开头）</div>
     </div>
     <div class="field">
+      <label>阶跃星辰 StepFun API Key</label>
+      <input id="kStepfun" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+      <div class="hint">platform.stepfun.com → API Key，读可用余额 / 累计充值 / 累计赠送</div>
+    </div>
+    <div class="field">
+      <label>OpenRouter API Key</label>
+      <input id="kOpenrouter" type="password" placeholder="sk-or-v1-..." autocomplete="off" spellcheck="false">
+      <div class="hint">openrouter.ai → Keys，美元计价，按下方汇率折算成人民币</div>
+    </div>
+    <div class="field">
+      <label>美元汇率（1 美元 = ? 元）</label>
+      <input id="fxRate" type="number" step="0.01" min="1" max="30" placeholder="7.2" inputmode="decimal">
+      <div class="hint">只影响美元额度折算成人民币的显示，存在本机，不上传</div>
+    </div>
+    <div class="field">
       <label>硅基流动</label>
       <div class="tipbox">官方已于 2026-08-14 停用余额接口（返回 410），暂无法自动获取。请到 cloud.siliconflow.cn 查看后，用「＋ 手动添加」录入。</div>
     </div>
@@ -212,6 +228,10 @@
         <button type="button" class="chip" data-platform="火山方舟">火山方舟</button>
         <button type="button" class="chip" data-platform="超算互联网">超算互联网</button>
         <button type="button" class="chip" data-platform="WorkBuddy">WorkBuddy</button>
+        <button type="button" class="chip" data-platform="华为云码道">华为云码道</button>
+        <button type="button" class="chip" data-platform="MiniMax">MiniMax</button>
+        <button type="button" class="chip" data-platform="Qoder">Qoder</button>
+        <button type="button" class="chip" data-platform="TRAE">TRAE</button>
       </div>
     </div>
     <div class="chips" id="quickChips">
@@ -272,7 +292,7 @@
 
   // ---------- 存储 ----------
   function blank(){
-    return { v:1, keys:{deepseek:"", kimi:"", zhipu:""}, assets:{}, history:[], meta:{ lastRunAt:null } };
+    return { v:1, keys:{deepseek:"", kimi:"", zhipu:"", stepfun:"", openrouter:""}, assets:{}, history:[], meta:{ lastRunAt:null } };
   }
   function load(){
     try{
@@ -280,8 +300,8 @@
       if(!raw) return blank();
       var d = JSON.parse(raw);
       if(!d || typeof d !== "object") return blank();
-      d.keys = d.keys || { deepseek:"", kimi:"", zhipu:"" };
-      if(d.keys.zhipu === undefined) d.keys.zhipu = "";
+      d.keys = d.keys || { deepseek:"", kimi:"", zhipu:"", stepfun:"", openrouter:"" };
+      ["zhipu","stepfun","openrouter"].forEach(function(k){ if(d.keys[k] === undefined) d.keys[k] = ""; });
       d.assets = d.assets || {};
       d.history = d.history || [];
       d.meta = d.meta || { lastRunAt:null };
@@ -390,16 +410,23 @@
       return (order[x.tone]-order[y.tone]) || String(x.providerName).localeCompare(String(y.providerName)) || String(x.label).localeCompare(String(y.label));
     });
 
-    // 汇总：只累加 primary（DeepSeek 总额 / Kimi 可用）
-    var primarySum = 0, hasPrimary = false, manualCount = 0;
+    // 汇总：只累加 primary（DeepSeek 总额 / Kimi 可用 / 阶跃余额 / OpenRouter 剩余）
+    // 美元资产按汇率折算成人民币再相加
+    var fx = getFx();
+    var primarySum = 0, hasPrimary = false, manualCount = 0, hasUsd = false;
     allAssets().forEach(function(a){
       if(a.source === "manual"){ manualCount++; return; }
-      if(a.primary && a.status === "ok" && typeof a.value === "number" && isFinite(a.value)){ primarySum += a.value; hasPrimary = true; }
+      if(a.primary && a.status === "ok" && typeof a.value === "number" && isFinite(a.value)){
+        if(a.fx === "USD"){ primarySum += a.value * fx; hasUsd = true; }
+        else primarySum += a.value;
+        hasPrimary = true;
+      }
     });
     var alertsPreview = currentAlerts;
     var sum = $("#summary");
     sum.innerHTML =
-      '<div class="sum-card"><div class="k">合计可用</div><div class="v">' + (hasPrimary ? "¥" + fmtNum(primarySum) : "—") + '</div></div>' +
+      '<div class="sum-card"><div class="k">合计可用</div><div class="v">' + (hasPrimary ? "¥" + fmtNum(Math.round(primarySum * 100) / 100) : "—") + '</div>' +
+        (hasUsd ? '<div class="sub">含美元按 1$≈' + fx + '¥ 折算</div>' : '') + '</div>' +
       '<div class="sum-card"><div class="k">提醒 / 手动项</div><div class="v">' + alertsPreview.length + '<small>条 · ' + manualCount + ' 手动</small></div></div>';
 
     $("#updatedAt").textContent = state.meta.lastRunAt ? ("更新于 " + fmtTime(state.meta.lastRunAt)) : "还没有刷新过";
@@ -460,6 +487,23 @@
     if(status === 429) return "rate_limited";
     if(status >= 500) return "server";
     return "http";
+  }
+
+  // ---------- 汇率（OpenRouter 是美元，汇总要折算成人民币） ----------
+  var FX_KEY = "quota_hub_fx_usd_cny";
+  var FX_DEFAULT = 7.2;
+  function getFx(){
+    try{
+      var v = parseFloat(localStorage.getItem(FX_KEY));
+      if(isFinite(v) && v > 0 && v < 30) return v;
+    }catch(e){}
+    return FX_DEFAULT;
+  }
+  function setFx(v){
+    try{
+      if(isFinite(v) && v > 0 && v < 30){ localStorage.setItem(FX_KEY, String(v)); return true; }
+    }catch(e){}
+    return false;
   }
 
   async function fetchDeepseek(key){
@@ -650,10 +694,73 @@
     return items;
   }
 
+  // ---------- 阶跃星辰 StepFun ----------
+  // GET /v1/accounts → {object,type,balance,total_cash_balance,total_voucher_balance}
+  // 注意 balance 是「当前可用」，total_* 是累计值，不能相加
+  async function fetchStepfun(key){
+    var res = await timeoutFetch("https://api.stepfun.com/v1/accounts", {
+      method:"GET", headers:{ Authorization:"Bearer " + key, Accept:"application/json" }
+    });
+    var text = await res.text();
+    if(!res.ok){
+      var e1 = new Error("阶跃 HTTP " + res.status + "：" + text.slice(0,120));
+      e1.code = classify(res.status); throw e1;
+    }
+    var d;
+    try{ d = JSON.parse(text); }catch(_){ var e2 = new Error("返回的不是合法 JSON"); e2.code="parse"; throw e2; }
+    if(d && d.error){
+      var e4 = new Error("阶跃返回错误：" + (d.error.message || "").slice(0,100));
+      e4.code = /401|invalid_api_key/.test(String(d.error.type) + d.error.message) ? "auth" : "http";
+      throw e4;
+    }
+    if(!d || d.balance === undefined){ var e3 = new Error("返回缺少 balance"); e3.code="parse"; throw e3; }
+    var items = [
+      { key:"stepfun:balance:CNY", label:"可用余额", value:Number(d.balance), unit:"元", primary:true }
+    ];
+    if(d.total_cash_balance !== undefined) items.push({ key:"stepfun:cash:CNY", label:"累计充值", value:Number(d.total_cash_balance), unit:"元", primary:false });
+    if(d.total_voucher_balance !== undefined) items.push({ key:"stepfun:voucher:CNY", label:"累计赠送", value:Number(d.total_voucher_balance), unit:"元", primary:false });
+    // 账户类型附注
+    if(d.type) items[0].note = d.type === "postpaid" ? "后付费账户" : "预付费账户";
+    return items;
+  }
+
+  // ---------- OpenRouter ----------
+  // GET /api/v1/credits → {data:{total_credits,total_usage}}  可用 = total_credits - total_usage
+  // 美元计价，汇总时按汇率折算
+  async function fetchOpenrouter(key){
+    var res = await timeoutFetch("https://openrouter.ai/api/v1/credits", {
+      method:"GET", headers:{ Authorization:"Bearer " + key, Accept:"application/json" }
+    });
+    var text = await res.text();
+    if(!res.ok){
+      var e1 = new Error("OpenRouter HTTP " + res.status + "：" + text.slice(0,120));
+      e1.code = classify(res.status); throw e1;
+    }
+    var d;
+    try{ d = JSON.parse(text); }catch(_){ var e2 = new Error("返回的不是合法 JSON"); e2.code="parse"; throw e2; }
+    if(d && d.error){
+      var e4 = new Error("OpenRouter 返回错误：" + (d.error.message || "").slice(0,100));
+      e4.code = /401|Missing Authentication/.test(String(d.error.code) + d.error.message) ? "auth" : "http";
+      throw e4;
+    }
+    var p = d && (d.data || d);
+    if(!p || p.total_credits === undefined){ var e3 = new Error("返回缺少 total_credits"); e3.code="parse"; throw e3; }
+    var total = Number(p.total_credits) || 0;
+    var used = Number(p.total_usage) || 0;
+    var left = Math.max(0, Math.round((total - used) * 100) / 100);
+    return [
+      { key:"openrouter:left:USD",  label:"剩余额度", value:left, unit:"$", primary:true, fx:"USD" },
+      { key:"openrouter:total:USD", label:"累计充值", value:total, unit:"$", primary:false },
+      { key:"openrouter:used:USD",  label:"已用",     value:used,  unit:"$", primary:false }
+    ];
+  }
+
   var PROVIDERS = [
     { id:"deepseek", name:"DeepSeek 官方", keyField:"deepseek", fn:fetchDeepseek, dash:"https://platform.deepseek.com" },
     { id:"kimi", name:"Kimi（Moonshot）", keyField:"kimi", fn:fetchKimi, dash:"https://platform.moonshot.cn" },
-    { id:"zhipu", name:"智谱 BigModel", keyField:"zhipu", fn:fetchZhipu, dash:"https://open.bigmodel.cn" }
+    { id:"zhipu", name:"智谱 BigModel", keyField:"zhipu", fn:fetchZhipu, dash:"https://open.bigmodel.cn" },
+    { id:"stepfun", name:"阶跃星辰 StepFun", keyField:"stepfun", fn:fetchStepfun, dash:"https://platform.stepfun.com" },
+    { id:"openrouter", name:"OpenRouter", keyField:"openrouter", fn:fetchOpenrouter, dash:"https://openrouter.ai" }
   ];
 
   function recordHistory(key, value, status, error){
@@ -682,7 +789,9 @@
             lastOkAt: at, lastAttemptAt: at,
             // 接口自带的到期时间（如智谱套餐窗口重置时间）优先，否则沿用上次
             expireAt: it.expireAt || (prev ? prev.expireAt : null),
-            note: prev ? prev.note : ""
+            // fx 标记美元资产，汇总时折算；note 是接口给的说明（如预付费/后付费）
+            fx: it.fx || null,
+            note: it.note || (prev ? prev.note : "")
           };
           recordHistory(it.key, state.assets[it.key].value, "ok", null);
         });
@@ -758,6 +867,9 @@
     $("#kDeepseek").value = state.keys.deepseek || "";
     $("#kKimi").value = state.keys.kimi || "";
     $("#kZhipu").value = state.keys.zhipu || "";
+    $("#kStepfun").value = state.keys.stepfun || "";
+    $("#kOpenrouter").value = state.keys.openrouter || "";
+    $("#fxRate").value = String(getFx());
     $("#overlaySettings").classList.add("show");
   }
   function closeSettings(){ $("#overlaySettings").classList.remove("show"); }
@@ -769,6 +881,10 @@
     state.keys.deepseek = $("#kDeepseek").value.trim();
     state.keys.kimi = $("#kKimi").value.trim();
     state.keys.zhipu = $("#kZhipu").value.trim();
+    state.keys.stepfun = $("#kStepfun").value.trim();
+    state.keys.openrouter = $("#kOpenrouter").value.trim();
+    var fx = parseFloat($("#fxRate").value);
+    if(isFinite(fx)) setFx(fx);
     save();
     closeSettings();
     await doRefresh(false);
@@ -885,7 +1001,11 @@
     "阿里云百炼": { label:"百炼额度", unit:"元" },
     "火山方舟":   { label:"火山方舟额度", unit:"元" },
     "超算互联网": { label:"超算互联网算力", unit:"元" },
-    "WorkBuddy":  { label:"WorkBuddy 额度", unit:"元" }
+    "WorkBuddy":  { label:"WorkBuddy 额度", unit:"元" },
+    "华为云码道": { label:"码道积分", unit:"积分" },
+    "MiniMax":    { label:"MiniMax 余额", unit:"元" },
+    "Qoder":      { label:"Qoder 额度", unit:"元" },
+    "TRAE":       { label:"TRAE 额度", unit:"元" }
   };
   $("#platformChips").addEventListener("click", function(e){
     var chip = e.target.closest(".chip");
