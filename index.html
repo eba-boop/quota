@@ -178,6 +178,11 @@
       <div class="hint">platform.moonshot.cn → API Key 管理</div>
     </div>
     <div class="field">
+      <label>智谱 BigModel API Key</label>
+      <input id="kZhipu" type="password" placeholder="形如 xxxxxxxx.xxxxxxxx" autocomplete="off" spellcheck="false">
+      <div class="hint">open.bigmodel.cn → API Keys（格式是 id.secret，不是 sk- 开头）</div>
+    </div>
+    <div class="field">
       <label>硅基流动</label>
       <div class="tipbox">官方已于 2026-08-14 停用余额接口（返回 410），暂无法自动获取。请到 cloud.siliconflow.cn 查看后，用「＋ 手动添加」录入。</div>
     </div>
@@ -198,6 +203,17 @@
   <div class="modal" role="dialog" aria-modal="true">
     <h2 id="modalTitle">手动添加</h2>
     <p class="desc">代金券、活动额度、没有公开余额接口的平台，填在这里。3 个必填：名称、数量、到期日。</p>
+    <div class="field">
+      <label>快速选择平台</label>
+      <div class="chips" id="platformChips" style="margin-bottom:0">
+        <button type="button" class="chip" data-platform="硅基流动">硅基流动</button>
+        <button type="button" class="chip" data-platform="百度千帆">百度千帆</button>
+        <button type="button" class="chip" data-platform="阿里云百炼">阿里云百炼</button>
+        <button type="button" class="chip" data-platform="火山方舟">火山方舟</button>
+        <button type="button" class="chip" data-platform="超算互联网">超算互联网</button>
+        <button type="button" class="chip" data-platform="WorkBuddy">WorkBuddy</button>
+      </div>
+    </div>
     <div class="chips" id="quickChips">
       <button type="button" class="chip" data-days="7">7 天后到期</button>
       <button type="button" class="chip" data-days="30">30 天后到期</button>
@@ -256,7 +272,7 @@
 
   // ---------- 存储 ----------
   function blank(){
-    return { v:1, keys:{deepseek:"", kimi:""}, assets:{}, history:[], meta:{ lastRunAt:null } };
+    return { v:1, keys:{deepseek:"", kimi:"", zhipu:""}, assets:{}, history:[], meta:{ lastRunAt:null } };
   }
   function load(){
     try{
@@ -264,7 +280,8 @@
       if(!raw) return blank();
       var d = JSON.parse(raw);
       if(!d || typeof d !== "object") return blank();
-      d.keys = d.keys || { deepseek:"", kimi:"" };
+      d.keys = d.keys || { deepseek:"", kimi:"", zhipu:"" };
+      if(d.keys.zhipu === undefined) d.keys.zhipu = "";
       d.assets = d.assets || {};
       d.history = d.history || [];
       d.meta = d.meta || { lastRunAt:null };
@@ -417,7 +434,12 @@
         '<div class="meta"><span>' + esc(when) + '</span><span>尝试 ' + fmtTime(a.lastAttemptAt) + '</span></div>';
       if(a.abnormal && a.error) html += '<div class="errbox">' + esc(a.badgeText) + "：" + esc(a.error) + '</div>';
       if(a.status === "deprecated") html += '<div class="tipbox">去控制台看余额后，点「＋ 手动添加」录入一条，到期前会自动提醒你。</div>';
-      if(a.expireAt) html += '<div class="meta"><span>到期 ' + fmtFull(a.expireAt) + '</span><span>' + (a.expired ? "已过期" : (a.days != null ? "剩 " + Math.ceil(a.days) + " 天" : "")) + '</span></div>';
+      // 手动项：到期 = 额度作废；接口项（如智谱套餐窗口）：那是重置时间，不是作废
+      if(a.expireAt){
+        var isReset = a.source !== "manual";
+        html += '<div class="meta"><span>' + (isReset ? "重置于 " : "到期 ") + fmtFull(a.expireAt) + '</span><span>' +
+          (isReset ? "" : (a.expired ? "已过期" : (a.days != null ? "剩 " + Math.ceil(a.days) + " 天" : ""))) + '</span></div>';
+      }
       if(a.note) html += '<div class="note">' + esc(a.note) + '</div>';
       if(a.source === "manual"){
         html += '<div class="card-foot"><button data-edit="' + esc(a.key) + '">编辑</button><button class="del" data-del="' + esc(a.key) + '">删除</button></div>';
@@ -484,9 +506,154 @@
     ];
   }
 
+  // 智谱 Key 形如 "id.secret"；官方部分端点要求把 secret 换成 JWT 签名
+  // 在浏览器里用 WebCrypto 现算，不依赖任何库
+  function b64url(bytes){
+    var s = "";
+    var arr = new Uint8Array(bytes);
+    for(var i=0;i<arr.length;i++) s += String.fromCharCode(arr[i]);
+    return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  }
+  function strToB64url(str){
+    return b64url(new TextEncoder().encode(str));
+  }
+  async function signZhipuKey(apiKey){
+    var parts = String(apiKey).split(".");
+    if(parts.length !== 2) return apiKey;   // 不是 id.secret 格式，原样用
+    var id = parts[0], secret = parts[1];
+    try{
+      var enc = new TextEncoder();
+      var keyObj = await crypto.subtle.importKey("raw", enc.encode(secret), { name:"HMAC", hash:"SHA-256" }, false, ["sign"]);
+      var now = Date.now();
+      var header = { alg:"HS256", sign_type:"SIGN" };
+      var payload = { api_key:id, exp:now + 3600000, timestamp:now };
+      var signingInput = strToB64url(JSON.stringify(header)) + "." + strToB64url(JSON.stringify(payload));
+      var sig = await crypto.subtle.sign("HMAC", keyObj, enc.encode(signingInput));
+      return signingInput + "." + b64url(sig);
+    }catch(e){
+      return apiKey;  // 环境不支持 WebCrypto 时退回原始 key
+    }
+  }
+
+  // 智谱有两条线：现金余额（钱） + 套餐用量（限时额度）
+  // 前者走 Bearer JWT，后者是 monitor 接口，鉴权不带 Bearer 前缀
+  function zhipuItemsFromBalance(data){
+    var b = data && (data.balanceInfo || data.data || data);
+    if(!b || (b.balance === undefined && b.giftBalance === undefined && b.voucherBalance === undefined)){
+      return null;
+    }
+    var cash = b.balance !== undefined ? Number(b.balance) : null;
+    var gift = b.giftBalance !== undefined ? Number(b.giftBalance) : null;
+    var voucher = b.voucherBalance !== undefined ? Number(b.voucherBalance) : null;
+    var total = 0, hasTotal = false;
+    [cash, gift, voucher].forEach(function(v){ if(v !== null && isFinite(v)){ total += v; hasTotal = true; } });
+    var items = [];
+    if(cash !== null) items.push({ key:"zhipu:cash:CNY", label:"现金余额", value:cash, unit:"元", primary:false });
+    if(gift !== null) items.push({ key:"zhipu:gift:CNY", label:"赠金余额", value:gift, unit:"元", primary:false });
+    if(voucher !== null) items.push({ key:"zhipu:voucher:CNY", label:"代金券余额", value:voucher, unit:"元", primary:false });
+    if(hasTotal) items.push({ key:"zhipu:total:CNY", label:"合计可用", value:total, unit:"元", primary:true });
+    return items;
+  }
+
+  // 套餐用量：返回 [{windowKey, label, usedPercent, resetAt}]
+  function zhipuWindowsFromLimits(data){
+    var limits = data && data.data && data.data.limits;
+    if(!Array.isArray(limits)) return [];
+    var out = [];
+    limits.forEach(function(l){
+      if(!l) return;
+      var pct = null;
+      if(typeof l.usage === "number") pct = l.usage;
+      else if(typeof l.currentValue === "number" && typeof l.limitValue === "number" && l.limitValue > 0){
+        pct = (l.currentValue / l.limitValue) * 100;
+      } else if(typeof l.percentage === "number") pct = l.percentage;
+      if(pct === null || !isFinite(pct)) return;
+      // unit 3 ≈ 5 小时窗口，unit 6 ≈ 每周窗口（社区约定）
+      var name = l.unit === 3 ? "5 小时窗口" : l.unit === 6 ? "每周窗口" : (l.type === "TIME_LIMIT" ? "月度次数" : "额度窗口");
+      var remain = Math.max(0, Math.round((100 - pct) * 10) / 10);
+      var resetAt = null;
+      var rt = l.resetTime || l.nextResetTime || l.endTime;
+      if(rt){
+        var d = new Date(typeof rt === "number" ? rt : String(rt).replace(" ", "T"));
+        if(!isNaN(d.getTime())) resetAt = d.toISOString();
+      }
+      out.push({
+        key: "zhipu:left:" + (l.unit || l.type || out.length),
+        label: name + "剩余",
+        value: remain, unit:"%", primary:false, expireAt: resetAt
+      });
+    });
+    return out;
+  }
+
+  async function fetchZhipu(apiKey){
+    var token = await signZhipuKey(apiKey);
+    var items = [];
+    var firstErr = null;
+
+    // 通道 1：现金余额
+    try{
+      var res = await timeoutFetch("https://open.bigmodel.cn/api/paas/v4/users/me/balance", {
+        method:"GET", headers:{ Authorization:"Bearer " + token, Accept:"application/json" }
+      });
+      var text = await res.text();
+      if(!res.ok){
+        var e1 = new Error("智谱 HTTP " + res.status + "：" + text.slice(0,120));
+        e1.code = classify(res.status); throw e1;
+      }
+      var data;
+      try{ data = JSON.parse(text); }catch(_){ var e2 = new Error("返回的不是合法 JSON"); e2.code="parse"; throw e2; }
+      if(data && data.error){
+        var e4 = new Error("智谱返回错误：" + (data.error.message || JSON.stringify(data.error)).slice(0,100));
+        e4.code = /401|令牌|验证/.test(String(data.error.code) + data.error.message) ? "auth" : "http";
+        throw e4;
+      }
+      var balItems = zhipuItemsFromBalance(data);
+      if(!balItems){ var e3 = new Error("返回缺少余额字段"); e3.code="parse"; throw e3; }
+      items = items.concat(balItems);
+    }catch(err){
+      firstErr = err;
+    }
+
+    // 通道 2：套餐用量（限时额度）。失败不影响余额展示
+    try{
+      var res2 = await timeoutFetch("https://open.bigmodel.cn/api/monitor/usage/quota/limit", {
+        method:"GET", headers:{ Authorization: token, Accept:"application/json" }
+      });
+      var text2 = await res2.text();
+      if(res2.ok){
+        var d2 = null;
+        try{ d2 = JSON.parse(text2); }catch(_){}
+        if(d2 && d2.success === false){
+          var bizErr = new Error("智谱用量接口：" + (d2.msg || "业务失败").slice(0,80));
+          bizErr.code = /401|令牌|验证/.test(String(d2.code) + (d2.msg||"")) ? "auth" : "http";
+          if(!firstErr) firstErr = bizErr;
+        }else{
+          items = items.concat(zhipuWindowsFromLimits(d2));
+        }
+      }else if(!firstErr){
+        firstErr = new Error("智谱用量接口 HTTP " + res2.status);
+        firstErr.code = classify(res2.status);
+      }
+    }catch(err2){
+      if(!firstErr) firstErr = err2;
+    }
+
+    if(!items.length){
+      // 两条线都没拿到数据，把错误抛出去，页面按 status 显示徽标
+      throw (firstErr || (function(){ var e = new Error("没有返回任何可用数据"); e.code="parse"; return e; })());
+    }
+    // 有部分数据但要提示错误时，把错误挂上去供 refreshAll 记录
+    if(firstErr && items.length){
+      items.partialError = firstErr.message;
+    }
+    return items;
+  }
+
   var PROVIDERS = [
     { id:"deepseek", name:"DeepSeek 官方", keyField:"deepseek", fn:fetchDeepseek, dash:"https://platform.deepseek.com" },
-    { id:"kimi", name:"Kimi（Moonshot）", keyField:"kimi", fn:fetchKimi, dash:"https://platform.moonshot.cn" }
+    { id:"kimi", name:"Kimi（Moonshot）", keyField:"kimi", fn:fetchKimi, dash:"https://platform.moonshot.cn" },
+    { id:"zhipu", name:"智谱 BigModel", keyField:"zhipu", fn:fetchZhipu, dash:"https://open.bigmodel.cn" }
   ];
 
   function recordHistory(key, value, status, error){
@@ -513,7 +680,8 @@
             primary: !!it.primary,
             status: "ok", error: null,
             lastOkAt: at, lastAttemptAt: at,
-            expireAt: prev ? prev.expireAt : null,
+            // 接口自带的到期时间（如智谱套餐窗口重置时间）优先，否则沿用上次
+            expireAt: it.expireAt || (prev ? prev.expireAt : null),
             note: prev ? prev.note : ""
           };
           recordHistory(it.key, state.assets[it.key].value, "ok", null);
@@ -589,6 +757,7 @@
   function openSettings(){
     $("#kDeepseek").value = state.keys.deepseek || "";
     $("#kKimi").value = state.keys.kimi || "";
+    $("#kZhipu").value = state.keys.zhipu || "";
     $("#overlaySettings").classList.add("show");
   }
   function closeSettings(){ $("#overlaySettings").classList.remove("show"); }
@@ -599,6 +768,7 @@
   $("#btnSettingsSave").addEventListener("click", async function(){
     state.keys.deepseek = $("#kDeepseek").value.trim();
     state.keys.kimi = $("#kKimi").value.trim();
+    state.keys.zhipu = $("#kZhipu").value.trim();
     save();
     closeSettings();
     await doRefresh(false);
@@ -706,6 +876,35 @@
     var days = Number(chip.getAttribute("data-days"));
     var d = new Date(); d.setDate(d.getDate() + days);
     $("#fExpire").value = d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate());
+  });
+
+  // 平台快捷填充：点一下就填好名称和单位，只需再填金额和到期日
+  var PLATFORM_PRESETS = {
+    "硅基流动":   { label:"硅基流动余额", unit:"元" },
+    "百度千帆":   { label:"千帆 Token Plan", unit:"元" },
+    "阿里云百炼": { label:"百炼额度", unit:"元" },
+    "火山方舟":   { label:"火山方舟额度", unit:"元" },
+    "超算互联网": { label:"超算互联网算力", unit:"元" },
+    "WorkBuddy":  { label:"WorkBuddy 额度", unit:"元" }
+  };
+  $("#platformChips").addEventListener("click", function(e){
+    var chip = e.target.closest(".chip");
+    if(!chip) return;
+    var name = chip.getAttribute("data-platform");
+    var preset = PLATFORM_PRESETS[name];
+    if(!preset) return;
+    $("#fLabel").value = preset.label;
+    $("#fUnit").value = preset.unit;
+    $("#fLabelWrap").classList.remove("invalid");
+    $("#errLabel").classList.remove("show");
+    // 高亮当前选中的平台
+    Array.prototype.forEach.call(this.querySelectorAll(".chip"), function(c){
+      c.style.background = ""; c.style.borderColor = ""; c.style.color = "";
+    });
+    chip.style.background = "var(--primary-soft)";
+    chip.style.borderColor = "#c7c9f5";
+    chip.style.color = "var(--primary)";
+    setTimeout(function(){ $("#fValue").focus(); }, 50);
   });
 
   $("#btnRefresh").addEventListener("click", function(){ doRefresh(false); });
